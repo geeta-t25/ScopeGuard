@@ -1,9 +1,23 @@
-﻿const mongoose = require("mongoose");
+const mongoose = require("mongoose");
 const Project = require("../models/Project");
 const ChangeRequest = require("../models/ChangeRequest");
 
 const calculateMargin = (profit, revenue) => {
   return revenue > 0 ? Number(((profit / revenue) * 100).toFixed(2)) : 0;
+};
+
+const getValidationMessage = (error) => {
+  if (error.name === "ValidationError") {
+    return Object.values(error.errors)
+      .map((item) => item.message)
+      .join(" ");
+  }
+
+  if (error.name === "CastError") {
+    return `Invalid value for ${error.path}.`;
+  }
+
+  return null;
 };
 
 const createChangeRequest = async (req, res) => {
@@ -27,6 +41,64 @@ const createChangeRequest = async (req, res) => {
       return res.status(400).json({ success: false, message: "Estimated hours must be greater than zero." });
     }
 
+    const allowedPriorities = ["Critical", "High", "Medium", "Low"];
+    const requestPriority = priority == null ? "Medium" : priority;
+
+    if (typeof requestPriority !== "string" || !allowedPriorities.includes(requestPriority)) {
+      return res.status(400).json({
+        success: false,
+        message: "Priority must be Critical, High, Medium, or Low.",
+      });
+    }
+
+    const allowedSwapPriorities = ["Nice-to-Have", "Critical", "High", "Medium", "Low"];
+    const allowedSwapStatuses = ["Not Started", "In Progress", "Completed"];
+
+    if (swapFeatureName != null && typeof swapFeatureName !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "Replacement feature name must be text.",
+      });
+    }
+
+    if (swapFeatureHours != null &&
+        (typeof swapFeatureHours !== "number" || !Number.isFinite(swapFeatureHours) || swapFeatureHours <= 0)) {
+      return res.status(400).json({
+        success: false,
+        message: "Replacement feature hours must be a positive number.",
+      });
+    }
+
+    if (swapFeaturePriority != null &&
+        (typeof swapFeaturePriority !== "string" || !allowedSwapPriorities.includes(swapFeaturePriority))) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid replacement feature priority.",
+      });
+    }
+
+    if (swapFeatureStatus != null &&
+        (typeof swapFeatureStatus !== "string" || !allowedSwapStatuses.includes(swapFeatureStatus))) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid replacement feature status.",
+      });
+    }
+
+    if (swapFeatureHasDependencies !== undefined &&
+        typeof swapFeatureHasDependencies !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        message: "Feature dependencies must be a Boolean value.",
+      });
+    }
+
+    const normalizedSwapFeatureName =
+      swapFeatureName == null ? undefined : swapFeatureName.trim();
+
+    const hasDependencies =
+      swapFeatureHasDependencies === undefined ? false : swapFeatureHasDependencies;
+
     const project = await Project.findById(projectId);
     if (!project) {
       return res.status(404).json({ success: false, message: "Project not found." });
@@ -43,9 +115,9 @@ const createChangeRequest = async (req, res) => {
     const bCost = project.estimatedCost + additionalCost;
     const bProfit = bRevenue - bCost;
 
-    const swapHours = Number(swapFeatureHours);
+    const swapHours = typeof swapFeatureHours === "number" && Number.isFinite(swapFeatureHours) ? swapFeatureHours : NaN;
     const swapEligible =
-      Boolean(swapFeatureName && swapFeatureName.trim()) &&
+      Boolean(normalizedSwapFeatureName && normalizedSwapFeatureName.trim()) &&
       Number.isFinite(swapHours) &&
       swapHours >= hours &&
       swapFeaturePriority === "Nice-to-Have" &&
@@ -54,7 +126,7 @@ const createChangeRequest = async (req, res) => {
 
     let swapReason = "Feature swap is eligible.";
 
-    if (!swapFeatureName || !swapFeatureName.trim()) {
+    if (!normalizedSwapFeatureName || !normalizedSwapFeatureName.trim()) {
       swapReason = "Provide a feature to replace.";
     } else if (!Number.isFinite(swapHours) || swapHours < hours) {
       swapReason = "Replacement feature must have equal or more estimated hours.";
@@ -75,12 +147,12 @@ const createChangeRequest = async (req, res) => {
       requestTitle: requestTitle.trim(),
       description,
       estimatedHours: hours,
-      priority: priority || "Medium",
+      priority: requestPriority,
       swapFeatureName,
       swapFeatureHours: Number.isFinite(swapHours) ? swapHours : undefined,
       swapFeaturePriority,
       swapFeatureStatus,
-      swapFeatureHasDependencies: swapFeatureHasDependencies === true,
+      swapFeatureHasDependencies: hasDependencies,
       options: {
         keepDeadline: {
           extraCharge, additionalCost, newRevenue: aRevenue, newCost: aCost,
@@ -105,7 +177,20 @@ const createChangeRequest = async (req, res) => {
     });
   } catch (error) {
     console.error("Create change request error:", error.message);
-    return res.status(500).json({ success: false, message: "Unable to evaluate change request." });
+
+    const validationMessage = getValidationMessage(error);
+
+    if (validationMessage) {
+      return res.status(400).json({
+        success: false,
+        message: validationMessage,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to evaluate change request.",
+    });
   }
 };
 
@@ -161,13 +246,6 @@ const updateChangeRequestStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: "Change request not found." });
     }
 
-    if (request.status !== "Pending") {
-      return res.status(409).json({
-        success: false,
-        message: "This request has already been processed.",
-      });
-    }
-
     if (status === "Approved" && selectedOption === "C" && !request.options.featureSwap.available) {
       return res.status(400).json({
         success: false,
@@ -175,19 +253,52 @@ const updateChangeRequestStatus = async (req, res) => {
       });
     }
 
-    request.status = status;
-    request.selectedOption = status === "Approved" ? selectedOption : null;
-    await request.save();
+    const updatedRequest = await ChangeRequest.findOneAndUpdate(
+      { _id: req.params.id, status: "Pending" },
+      {
+        $set: {
+          status,
+          selectedOption: status === "Approved" ? selectedOption : null,
+        },
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (!updatedRequest) {
+      const currentRequest = await ChangeRequest.findById(req.params.id);
+
+      if (!currentRequest) {
+        return res.status(404).json({
+          success: false,
+          message: "Change request not found.",
+        });
+      }
+
+      return res.status(409).json({
+        success: false,
+        message: "This request has already been processed.",
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message: status === "Approved"
         ? `Change request approved with Option ${selectedOption}.`
         : "Change request rejected successfully.",
-      data: request,
+      data: updatedRequest,
     });
   } catch (error) {
     console.error("Update change request status error:", error.message);
+
+    const validationMessage = getValidationMessage(error);
+
+    if (validationMessage) {
+      return res.status(400).json({
+        success: false,
+        message: validationMessage,
+      });
+    }
+
     return res.status(500).json({
       success: false,
       message: "Unable to update change request status.",

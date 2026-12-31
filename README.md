@@ -316,12 +316,17 @@ A dedicated automated test suite has not yet been added.
 
 
 
-CodeZero AI IDE by Frigga Labs was installed and authenticated in VS Code as part of the assessment workflow.
+### Activity 1 – Change Request Workflow Code Review
 
+**Tool:** CodeZero AI IDE by Frigga Labs
 
+**Task:** Reviewed the existing ScopeGuard change request workflow, including financial calculations, feature swap validation, approval/rejection logic, API validation and frontend-backend consistency.
 
-Actual AI-assisted development activities, prompts, independent verification and outcomes should be documented separately. No unverified AI-generated contribution is claimed.
+**How it helped:** CodeZero identified potential concurrency issues in approval/rejection, validation error handling improvements, strict input validation requirements, and areas requiring clarification in the Option C business logic.
 
+**Independent verification:** The existing A/B financial calculations were compared against the project's billing rate, agency hourly cost and estimated hours. Further validation of the reported backend issues is part of the development process.
+
+**Outcome:** A prioritized list of improvements was identified. No project files were modified during this review.
 
 
 \## GitHub Repository
